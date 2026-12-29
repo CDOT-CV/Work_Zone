@@ -334,12 +334,7 @@ def identify_overlapping_features_icone(
 
     # Step 2: Add route info to WZDx messages
     for wzdx in wzdx_msgs:
-        wzdx["route_details_start"] = wzdx["features"][0]["properties"].get(
-            "route_details_start"
-        )
-        wzdx["route_details_end"] = wzdx["features"][0]["properties"].get(
-            "route_details_end"
-        )
+        combination.load_stored_routes(wzdx)
         if (
             wzdx.get("route_details_start")
             and not wzdx.get("route_details_end")

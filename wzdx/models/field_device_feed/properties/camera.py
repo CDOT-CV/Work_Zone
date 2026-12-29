@@ -1,6 +1,6 @@
 from typing import Literal, Optional
 from datetime import datetime
-from pydantic import BaseModel, Field, HttpUrl, model_validator
+from pydantic import BaseModel, Field, AnyUrl, model_validator
 from ..field_device_core_details import FieldDeviceCoreDetails
 
 
@@ -21,7 +21,7 @@ class Camera(BaseModel):
         alias="core_details",
         description="The core details of the field device that are shared by all types of field devices, not specific to cameras.",
     )
-    image_url: Optional[HttpUrl] = Field(
+    image_url: Optional[AnyUrl] = Field(
         None,
         alias="image_url",
         description="A URL pointing to an image file for the camera image still.",

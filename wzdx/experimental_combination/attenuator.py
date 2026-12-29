@@ -218,12 +218,7 @@ def identify_overlapping_features(
     if not geotab_routes:
         return []
     for wzdx in wzdx_msgs:
-        wzdx["route_details_start"] = wzdx["features"][0]["properties"].get(
-            "route_details_start"
-        )
-        wzdx["route_details_end"] = wzdx["features"][0]["properties"].get(
-            "route_details_end"
-        )
+        combination.load_stored_routes(wzdx)
         if (
             wzdx.get("route_details_start")
             and not wzdx.get("route_details_end")
