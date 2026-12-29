@@ -10,38 +10,44 @@ packages = [
 ]
 
 [tool.poetry.dependencies]
-python = "^3.11"
+python = "^3.15"
 xmltodict = ">=0.13.0,<2.0.0"
 jsonschema = "^4.18.0"
 python-dateutil = "^2.8.1"
-shapely = "^2.0.4"
+shapely = "^2.2.0"
 geopy = "^2.3.0"
 requests = "^2.33.0"
 pytz = ">=2024.1,<2026.0"
-regex = ">=2024.4.16,<2026.0.0"
-pyproj = "^3.4.0"
+regex = ">=2026.12.31,<2027.0.0"
+pyproj = "^3.8.0"
 google-cloud-monitoring = "^2.13.0"
 google-cloud-storage = ">=2.7.0,<4.0.0"
-pydantic = {extras = ["email"], version = "^2.12.5"}
+pydantic = {extras = ["email"], version = "^2.14.4"}
 email-validator = "^2.3.0"
 
 [tool.poetry.group.dev.dependencies]
 pytest = ">=9.0.3,<10.0.0"
 pytest-cov = ">=5.0.0,<8.0.0"
-time-machine = "^2.10.0"
+time-machine = "^3.6.0"
 poetry-plugin-export = "^1.6.0"
 twine = ">=5.0.0,<7.0.0"
 
 # These dependencies are transitive, but we explicitly specify them here to ensure we use non-vulnerable versions
 [tool.poetry.group.security.dependencies]
-urllib3 = "^2.7.0"
+anyio = "^4.14.2"
+certifi = ">=2026.10.18"
+dnspython = "^2.9.2"
+docutils = ">=0.23.1,<1.0.0"
+msgpack = "^1.2.3"
+poetry = "^2.3.3"
+urllib3 = "^2.8.0"
 protobuf = "^6.33.6"
-cryptography = "^48.0.1"
-pyasn1 = "^0.6.3"
-filelock = "^3.25.2"
-virtualenv = "^20.39.1"
+cryptography = "^50.0.0"
+pyasn1 = "^0.6.5"
+filelock = "^4.2.1"
+virtualenv = "^21.14.9"
 pygments = "^2.20.0"
-dulwich = "^1.2.5"
+dulwich = "^1.2.9"
 idna = "^3.15"
 
 [build-system]

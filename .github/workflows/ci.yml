@@ -6,7 +6,7 @@ jobs:
   build_wzdx:
     runs-on: ubuntu-latest
     container:
-      image: python:3.11.14-slim
+      image: python:3.15.3-slim
       options: --user root
     steps:
       - name: Checkout ${{ github.event.repository.name }}
@@ -17,13 +17,9 @@ jobs:
           python3 -m pip install --upgrade pip
           python3 -m pip install poetry
 
-      - name: Install Main Dependencies
+      - name: Install Project Dependencies
         run: |
-          poetry install --only main
-
-      - name: Install Dev Dependencies
-        run: |
-          poetry install --only dev
+          poetry install
 
       - name: Run Tests and Generate Coverage
         continue-on-error: false

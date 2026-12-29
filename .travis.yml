@@ -1,13 +1,18 @@
-language: python
-python:
-  - '3.6'
+language: generic
+services:
+  - docker
 addons:
   sonarcloud:
     organization: 'cdot-cv'
     token: ${SONAR_TOKEN}
 
 script:
-  - coverage erase
-  - coverage run -m pytest 'tests/'
-  - coverage xml -i
+  - >-
+    docker run --rm --user "$(id -u):$(id -g)"
+    --volume "$PWD:$PWD" --workdir "$PWD" python:3.15.3-slim
+    sh -ec 'python -m venv /tmp/work-zone &&
+    /tmp/work-zone/bin/python -m pip install -r requirements.txt &&
+    /tmp/work-zone/bin/python -m coverage erase &&
+    /tmp/work-zone/bin/python -m coverage run -m pytest tests/ &&
+    /tmp/work-zone/bin/python -m coverage xml -i'
   - sonar-scanner

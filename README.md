@@ -12,10 +12,11 @@ The Google CloudPlatform deployment for the CDOT WZDx combination workflow is ou
 
 ## Building as a Package
 
-This project is set up to be built into a python package, using python 3.8 and above. Use the following script to build the package:
+Use Python 3.15 to build the package.
 
 ```
 pip install poetry
+poetry env use 3.15
 poetry install
 poetry build
 ```
@@ -28,15 +29,14 @@ This set of CWZ and WZDx message translators is set up to be implemented in GCP 
 
 ### Prerequisites
 
-Requires:
-
-- Python 3.11 (or higher)
+- Python 3.15 or later in the Python 3 series
 
 ### Environment Setup
 
-This code requires Python 3.11 or a higher version. If you haven’t already, download Python and pip. You can install the required packages by running the following command:
+Install the required packages with Poetry.
 
 ```
+poetry env use 3.15
 poetry install
 ```
 
@@ -49,7 +49,7 @@ pip install -r requirements.txt
 _Note_ This requirements.txt was generated using
 
 ```
-poetry export --format requirements.txt --output requirements.txt --without-hashes --with dev
+poetry export --format requirements.txt --output requirements.txt --without-hashes --with dev,security
 ```
 
 #### Environment variable
