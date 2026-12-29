@@ -314,7 +314,7 @@ def create_rtdh_standard_msg(pd: PathDict) -> dict:
     )
 
     start_date = pd.get("data/workStartDate", date_tools.parse_datetime_from_iso_string)
-    end_date = pd.get("data/workStartDate", date_tools.parse_datetime_from_iso_string)
+    end_date = pd.get("data/workEndDate", date_tools.parse_datetime_from_iso_string)
 
     event_status = date_tools.get_event_status(start_date, end_date)
 

@@ -604,3 +604,22 @@ def test_get_mileposts_from_description_all():
             assert isinstance(m2, float)
             assert not math.isnan(m1)
             assert not math.isnan(m2)
+
+
+def test_missing_clear_time_keeps_ongoing_event_active(monkeypatch):
+    import time_machine
+
+    message = planned_events.generate_raw_messages(
+        expected_results.test_generate_standard_messages_from_string_input
+    )[0]
+    message["properties"].update(
+        startTime="2022-07-26T08:00:00Z", clearTime=None, estimatedClearTime=None
+    )
+    api = cdot_geospatial_api.GeospatialApi()
+    monkeypatch.setattr(api, "get_route_and_measure", lambda *args, **kwargs: {})
+    with time_machine.travel("2022-07-27T22:00:00Z", tick=False):
+        result = planned_events.generate_rtdh_standard_message_from_raw_single(api, message)
+    assert result["event"]["additional_info"]["condition_1"] is True
+    assert planned_events.date_tools.get_iso_string_from_unix(
+        result["event"]["header"]["end_timestamp"]
+    ) == "2022-07-28T20:00:00Z"
