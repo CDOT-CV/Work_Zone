@@ -418,31 +418,26 @@ class GeospatialApi:
                     f"Failed to decode JSON response for {source} with url: {url}. Timeout: {timeout}. Error: {e}. Response content: {response}"
                 )
                 raise e
-        except requests.exceptions.Timeout as e:
-            if retryOnTimeout:
+        except Exception as e:
+            if retryOnTimeout and isinstance(e, requests.exceptions.Timeout):
                 logging.debug(
                     f"Geospatial Request Timed Out for {source} with url: {url}. Timeout: {timeout}. Retrying with double timeout"
                 )
                 return self._make_cached_web_request(
-                    url, timeout=timeout * 2, retryOnTimeout=False
+                    url,
+                    timeout=timeout * 2,
+                    retryOnTimeout=False,
+                    source=source,
+                    use_backup_endpoint=use_backup_endpoint,
                 )
-            else:
-                logging.error(
-                    f"Geospatial Request Timed Out for {source} with url: {url}. Timeout: {timeout}. Error: {e}"
-                )
-                return None
-        except requests.exceptions.RequestException as e:
-            logging.error(
-                f"Geospatial Request Failed for {source} with url: {url}. Timeout: {timeout}. RequestException Error: {e}"
-            )
-            return None
-        except Exception as e:
             if use_backup_endpoint and self.BACKUP_BASE_URL:
                 logging.warning(
                     f"Geospatial Request Failed for {source} with url: {url}. Timeout: {timeout}. Error: {e}. Retrying with backup endpoint."
                 )
-                backup_url = url.replace(self.BASE_URL, self.BACKUP_BASE_URL)
-                if (self.BASE_URL_FORMAT and self.BACKUP_BASE_URL_FORMAT
+                backup_url = url.replace(self.BASE_URL, self.BACKUP_BASE_URL, 1)
+                if (
+                    self.BASE_URL_FORMAT
+                    and self.BACKUP_BASE_URL_FORMAT
                     and self.BASE_URL_FORMAT != self.BACKUP_BASE_URL_FORMAT
                 ):
                     backup_url = backup_url.replace(
@@ -455,8 +450,7 @@ class GeospatialApi:
                     source=source + "_backup",
                     use_backup_endpoint=False,
                 )
-            else:
-                logging.error(
-                    f"Geospatial Request Failed for {source} with url: {url}. Timeout: {timeout}. Unknown Error: {e}. No backup endpoint available or already tried."
-                )
+            logging.error(
+                f"Geospatial Request Failed for {source} with url: {url}. Timeout: {timeout}. Error: {e}. No backup endpoint available or already tried."
+            )
             return None

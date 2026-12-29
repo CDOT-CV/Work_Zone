@@ -1,6 +1,7 @@
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, call
 
 import pytest
+import requests
 
 from wzdx.tools import cdot_geospatial_api
 
@@ -167,3 +168,39 @@ def test_make_cached_web_request_no_retries_without_backup_url():
     assert actual == None
     assert api._make_web_request.call_count == 1
     assert api._make_web_request.call_args_list[0].args[0].endswith("f=json")
+
+
+@pytest.mark.parametrize(
+    "error, retry_on_timeout, expected_timeouts",
+    [
+        (requests.exceptions.ConnectTimeout, False, [5]),
+        (requests.exceptions.ReadTimeout, True, [5, 10]),
+        (requests.exceptions.ConnectionError, True, [5]),
+    ],
+)
+def test_transport_failure_uses_backup(error, retry_on_timeout, expected_timeouts):
+    api = cdot_geospatial_api.GeospatialApi(
+        BASE_URL="https://primary.example",
+        BASE_URL_FORMAT="json",
+        BACKUP_BASE_URL="https://backup.example",
+        BACKUP_BASE_URL_FORMAT="pjson",
+    )
+    api._make_web_request = MagicMock(
+        side_effect=[error("offline") for _ in expected_timeouts] + ['{"routes": []}']
+    )
+
+    result = api._make_cached_web_request(
+        "https://primary.example/Routes?f=json",
+        timeout=5,
+        retryOnTimeout=retry_on_timeout,
+    )
+
+    assert result == {"routes": []}
+    expected_calls = [
+        call("https://primary.example/Routes?f=json", timeout=timeout)
+        for timeout in expected_timeouts
+    ]
+    expected_calls.append(
+        call("https://backup.example/Routes?f=pjson", timeout=expected_timeouts[-1])
+    )
+    assert api._make_web_request.call_args_list == expected_calls

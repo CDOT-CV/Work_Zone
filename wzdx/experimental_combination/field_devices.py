@@ -1,10 +1,15 @@
 import argparse
 import json
 import logging
+from copy import deepcopy
 from datetime import datetime, timedelta, timezone
 from typing import Literal
 from wzdx.models.field_device_feed.device_feed import DeviceFeed
 from wzdx.models.field_device_feed.field_device_feature import FieldDeviceFeature
+from wzdx.models.field_device_feed.properties.arrow_board import (
+    ArrowBoard,
+    ArrowBoardPattern,
+)
 from wzdx.models.geometry.geojson_geometry import GeoJsonGeometry
 
 from ..tools import combination, wzdx_translator, geospatial_tools, date_tools
@@ -19,24 +24,33 @@ END_TIME_THRESHOLD_MILLISECONDS = 1000 * 60 * 60 * 24 * 31  # 31 days
 
 def main(outputPath="./tests/data/output/wzdx_field_devices_combined.json"):
     wzdxFile, fieldDevicesFile, output_dir, updateDates = parse_rtdh_arguments()
-    wzdx = json.loads(open(wzdxFile, "r").read())
-    field_device_collection: DeviceFeed = DeviceFeed.model_validate_json(
-        open(fieldDevicesFile).read()
-    )
+    with open(wzdxFile, encoding="utf-8") as event_file:
+        road_event_feed = json.load(event_file)
+    if isinstance(road_event_feed, dict):
+        road_event_feed = [road_event_feed]
+    wzdx = []
+    for collection in road_event_feed:
+        # The matching helpers operate on one event per message.
+        feed_metadata = {
+            key: value for key, value in collection.items() if key != "features"
+        }
+        if len(collection["features"]) != 1:
+            feed_metadata.pop("bbox", None)
+        for feature in collection["features"]:
+            wzdx.append({**deepcopy(feed_metadata), "features": [feature]})
+    with open(fieldDevicesFile, encoding="utf-8") as device_file:
+        field_device_collection = DeviceFeed.model_validate_json(device_file.read())
     outputPath = output_dir + "/wzdx_experimental.geojson"
     if updateDates == "true":
-        for i in field_device_collection.features:
-            i.properties.core_details.update_date = datetime.now(timezone.utc)
-        wzdx[0]["features"][0]["properties"]["start_date"] = (
-            date_tools.get_iso_string_from_datetime(
-                datetime.now(timezone.utc) - timedelta(days=3)
-            )
-        )
-        wzdx[0]["features"][0]["properties"]["end_date"] = (
-            date_tools.get_iso_string_from_datetime(
-                datetime.now(timezone.utc) - timedelta(days=1)
-            )
-        )
+        now = datetime.now(timezone.utc)
+        for feature in field_device_collection.features:
+            feature.properties.core_details.update_date = now
+        start_date = date_tools.get_iso_string_from_datetime(now - timedelta(days=3))
+        end_date = date_tools.get_iso_string_from_datetime(now - timedelta(days=1))
+        for message in wzdx:
+            properties = message["features"][0]["properties"]
+            properties["start_date"] = start_date
+            properties["end_date"] = end_date
 
     field_device_collection.features = [
         pre_process_field_device_feature(i) for i in field_device_collection.features
@@ -214,9 +228,15 @@ def combine_field_device_with_wzdx(
                 datetime.now(timezone.utc) + timedelta(hours=2)
             )
         )
-        combined_event["features"][0]["properties"]["core_details"]["description"] += (
-            " " + field_device_feature.properties.core_details.description
-        )
+        device_description = field_device_feature.properties.core_details.description
+        if device_description:
+            core_details = combined_event["features"][0]["properties"]["core_details"]
+            event_description = core_details.get("description")
+            core_details["description"] = (
+                f"{event_description} {device_description}"
+                if event_description
+                else device_description
+            )
         updated = True
     if updated:
         update_date = date_tools.get_iso_string_from_datetime(
@@ -318,6 +338,18 @@ def verify_recent(field_device: FieldDeviceFeature) -> bool:
     ) - timedelta(hours=2)
 
 
+def can_adjust_event_dates(field_device: FieldDeviceFeature) -> bool:
+    if not verify_recent(field_device):
+        return False
+    properties = field_device.properties
+    if isinstance(properties, ArrowBoard):
+        return not properties.is_in_transport_position and properties.pattern not in (
+            ArrowBoardPattern.BLANK,
+            ArrowBoardPattern.UNKNOWN,
+        )
+    return True
+
+
 def identify_overlapping_features(
     field_device_features: list[FieldDeviceFeature],
     wzdx_msgs: list[dict],
@@ -339,12 +371,12 @@ def identify_overlapping_features(
     if not field_device_features or not wzdx_msgs:
         return matching_routes
 
-    recent_field_device_features = [
-        i for i in field_device_features if verify_recent(i)
+    eligible_field_devices = [
+        device for device in field_device_features if can_adjust_event_dates(device)
     ]
 
     # Step 1: Add route info to field device features
-    for field_device_feature in recent_field_device_features:
+    for field_device_feature in eligible_field_devices:
         if not field_device_feature.route_details_start:
             logging.debug(
                 f"Invalid route details for field device: {field_device_feature.id}"
