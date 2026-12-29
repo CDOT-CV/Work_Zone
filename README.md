@@ -109,6 +109,44 @@ Example usage:
 python -m wzdx.standard_to_wzdx.planned_events_translator 'wzdx/sample_files/standard/planned_events/standard_planned_event_OpenTMS-Event20643308360_westbound.json'
 ```
 
+### Execution for iCone translator
+
+#### Raw to Standard Conversion
+
+```
+python -m wzdx.raw_to_standard.icone inputfile.json --outputDir outputDirectory
+```
+
+Example usage:
+
+```
+python -m wzdx.raw_to_standard.icone 'wzdx/sample_files/raw/icone/icone_ftp_20241107-235100.xml'
+```
+
+#### Standard to CWZ Conversion
+
+```
+python -m wzdx.standard_to_cwz.icone_translator inputfile.json --outputFile outputfile.geojson
+```
+
+Example usage:
+
+```
+python -m wzdx.standard_to_cwz.icone_translator 'wzdx/sample_files/standard/icone/standard_icone_U13632784_20241107235100_1731023924_unknown.json'
+```
+
+#### Standard to WZDx Conversion
+
+```
+python -m wzdx.standard_to_wzdx.icone_translator inputfile.json --outputFile outputfile.geojson
+```
+
+Example usage:
+
+```
+python -m wzdx.standard_to_wzdx.icone_translator 'wzdx/sample_files/standard/icone/standard_icone_U13632784_20241107235100_1731023924_unknown.json'
+```
+
 ### Execution for NavJoy 568 translator
 
 This translator reads in a NavJoy 568 speed reduction form and translates it into a WZDx message. Many of the 568 messages cover 2 directions of traffic, and are thus expanded into 2 WZDx messages, one for each direction.
@@ -161,6 +199,14 @@ Insert names for the files read in for field device feed and WZDx messages in th
 
 ```
 python -m wzdx.experimental_combination.field_devices wzdxFile.geojson deviceFeedFile.geojson --outputDir ./ --updateDates false
+```
+
+### Legacy iCone combination
+
+For existing iCone RTDH standard messages, use the legacy combiner:
+
+```
+python -m wzdx.experimental_combination.icone wzdxFile.geojson ./iconeDirectory --outputDir ./ --updateDates true
 ```
 
 ### Navjoy 568 form
