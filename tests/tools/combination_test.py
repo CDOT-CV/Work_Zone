@@ -255,7 +255,7 @@ class MockGeospatialApi:
         self.getCachedRequest = getCachedRequest
         self.setCachedRequest = setCachedRequest
 
-    def get_route_and_measure(self, arg):
+    def get_route_and_measure(self, arg, tolerance=10000):
         return "route_and_measure"
 
 

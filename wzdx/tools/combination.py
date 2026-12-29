@@ -133,8 +133,10 @@ def get_route_details_for_coordinates_lngLat(coordinates):
     return route_details_start, route_details_end
 
 
-def get_route_details(lat, lng):
-    return cdot_geospatial_api.GeospatialApi().get_route_and_measure((lat, lng))
+def get_route_details(lat, lng, tolerance=10000):
+    return cdot_geospatial_api.GeospatialApi().get_route_and_measure(
+        (lat, lng), tolerance=tolerance
+    )
 
 
 def add_route_details(wzdx_msgs, overwrite=False, keepInvalid=True):

@@ -89,7 +89,7 @@ def test_get_combined_events_invalid():
     ]
 
     with time_machine.travel(
-        datetime.datetime(2022, 7, 27, 20, 0, 0, 0, tzinfo=datetime.timezone.utc)
+        datetime.datetime(2022, 7, 27, 22, 0, 0, 0, tzinfo=datetime.timezone.utc)
     ):
         expected = field_devices.get_combined_events(icone_msgs, wzdx)
     assert len(expected) == 0
@@ -139,7 +139,7 @@ def test_get_combined_events_invalid_different_routes():
     ]
 
     with time_machine.travel(
-        datetime.datetime(2022, 7, 27, 20, 0, 0, 0, tzinfo=datetime.timezone.utc)
+        datetime.datetime(2022, 7, 27, 22, 0, 0, 0, tzinfo=datetime.timezone.utc)
     ):
         expected = field_devices.get_combined_events(icone_msgs, wzdx)
     assert len(expected) == 0
@@ -164,7 +164,7 @@ def test_get_combined_events_invalid_no_routes():
     ]
 
     with time_machine.travel(
-        datetime.datetime(2022, 7, 27, 20, 0, 0, 0, tzinfo=datetime.timezone.utc)
+        datetime.datetime(2022, 7, 27, 21, 30, 0, 0, tzinfo=datetime.timezone.utc)
     ):
         expected = field_devices.get_combined_events(icone_msgs, wzdx)
     assert len(expected) == 0
@@ -178,7 +178,7 @@ def overlapping_event_and_device(monkeypatch):
     monkeypatch.setattr(
         field_devices.combination,
         "get_route_details",
-        lambda lat, lon: {"Route": "159A", "Measure": 5},
+        lambda lat, lon, **kwargs: {"Route": "159A", "Measure": 5},
     )
     return event, device
 
@@ -291,3 +291,140 @@ def test_extend_event_with_optional_descriptions(
     properties = result[0]["features"][0]["properties"]
     assert properties["end_date"] == "2022-07-28T00:00:00Z"
     assert properties["core_details"]["description"] == expected_description
+
+
+@pytest.mark.parametrize(
+    "device_type, state, expected",
+    [
+        ("flashing-beacon", {"function": "workers-present", "is_flashing": False}, False),
+        ("flashing-beacon", {"function": "workers-present", "is_flashing": True}, True),
+        ("flashing-beacon", {"function": "queue-warning", "is_flashing": True}, False),
+        ("location-marker", {"marked_locations": [{"type": "road-event-start"}]}, False),
+        (
+            "location-marker",
+            {"marked_locations": [{"type": "work-truck-with-lights-flashing"}]},
+            True,
+        ),
+    ],
+)
+def test_device_state_must_indicate_work(
+    overlapping_event_and_device, device_type, state, expected
+):
+    _, device = overlapping_event_and_device
+    core_details = device["properties"]["core_details"]
+    core_details["device_type"] = device_type
+    device["properties"] = {"core_details": core_details, **state}
+    feature = FieldDeviceFeature.model_validate(device)
+    report_time = datetime.datetime(2022, 7, 27, 22, tzinfo=datetime.timezone.utc)
+    with time_machine.travel(report_time, tick=False):
+        assert field_devices.can_adjust_event_dates(feature) is expected
+
+
+@pytest.mark.parametrize("reason", ["cancelled", "future", "stale", "inactive", "off-road"])
+def test_ineligible_inputs_skip_event_route_lookup(
+    overlapping_event_and_device, monkeypatch, reason
+):
+    event, device = overlapping_event_and_device
+    properties = event["features"][0]["properties"]
+    properties.update(start_date="2022-07-28T22:00:00Z", end_date="2022-07-30T22:00:00Z")
+    details = device["properties"]["core_details"]
+    if reason == "cancelled":
+        properties["event_status"] = "cancelled"
+    elif reason == "future":
+        details["update_date"] = "2022-07-28T22:00:00Z"
+    elif reason == "stale":
+        details["update_date"] = "2022-07-27T19:00:00Z"
+    elif reason == "inactive":
+        device["properties"]["pattern"] = "blank"
+
+    def unexpected_lookup(*args, **kwargs):
+        pytest.fail("An ineligible input triggered a GIS lookup")
+
+    monkeypatch.setattr(
+        field_devices.combination, "get_route_details_for_wzdx", unexpected_lookup
+    )
+    feature = FieldDeviceFeature.model_validate(device)
+    if reason == "off-road":
+        feature.route_details_start = {"Route": "159A", "Measure": 5, "Distance": 5000}
+    else:
+        monkeypatch.setattr(field_devices.combination, "get_route_details", unexpected_lookup)
+
+    now = datetime.datetime(2022, 7, 27, 22, tzinfo=datetime.timezone.utc)
+    with time_machine.travel(now, tick=False):
+        assert field_devices.get_combined_events([feature], [event]) == []
+    assert properties["start_date"] == "2022-07-28T22:00:00Z"
+
+
+@pytest.mark.parametrize("header", ["feed_info", "road_event_feed_info"])
+def test_reopening_updates_status_provenance_and_matching_source(
+    overlapping_event_and_device, monkeypatch, header
+):
+    event, device = overlapping_event_and_device
+    feed_info = event.pop("feed_info")
+    event[header] = feed_info
+    properties = event["features"][0]["properties"]
+    properties["route_details_start"] = {"Route": "159A", "Measure": 4}
+    properties["route_details_end"] = {"Route": "159A", "Measure": 6}
+    properties["is_end_date_verified"] = True
+    properties["end_date_accuracy"] = "verified"
+    first_source = feed_info["data_sources"][0]
+    first_update = first_source["update_date"]
+    matching_source = {
+        **first_source, "data_source_id": properties["core_details"]["data_source_id"]
+    }
+    feed_info["data_sources"].append(matching_source)
+    feature = FieldDeviceFeature.model_validate(device)
+    device_lookups = []
+
+    def get_device_route(lat, lon, *, tolerance):
+        device_lookups.append(tolerance)
+        return {"Route": "159A", "Measure": 5, "Distance": 5}
+
+    monkeypatch.setattr(field_devices.combination, "get_route_details", get_device_route)
+    now = datetime.datetime(2022, 7, 27, 22, tzinfo=datetime.timezone.utc)
+    with time_machine.travel(now, tick=False):
+        assert field_devices.get_combined_events(
+            [feature], [event], generate_missing_route_details=False
+        ) == []
+        assert device_lookups == []
+        [result] = field_devices.get_combined_events([feature], [event])
+
+    assert device_lookups == [field_devices.FIELD_DEVICE_ROUTE_TOLERANCE_METERS]
+    output = result["features"][0]["properties"]
+    assert output["event_status"] == "active"
+    assert output["end_date"] == "2022-07-28T00:00:00Z"
+    assert output["is_end_date_verified"] is False
+    assert output["end_date_accuracy"] == "estimated"
+    assert output["experimental_source_type"] == "field-device"
+    assert output["experimental_source_id"] == device["id"]
+    assert output["field_device_message"]["id"] == device["id"]
+    assert result[header]["update_date"] == "2022-07-27T22:00:00Z"
+    assert matching_source["update_date"] == result[header]["update_date"]
+    assert first_source["update_date"] == first_update
+
+
+def test_cli_replaces_previous_output_when_no_events_qualify(
+    overlapping_event_and_device, monkeypatch, tmp_path
+):
+    event, device = overlapping_event_and_device
+    event["features"][0]["properties"]["end_date"] = "2022-07-28T22:00:00Z"
+    event_path = tmp_path / "events.geojson"
+    event_path.write_text(json.dumps(event))
+    device_path = tmp_path / "devices.geojson"
+    device_path.write_text(json.dumps({"feed_info": event["feed_info"], "features": [device]}))
+    output_path = tmp_path / "wzdx_experimental.geojson"
+    output_path.write_text("previous results")
+    monkeypatch.setattr(
+        field_devices,
+        "parse_rtdh_arguments",
+        lambda: (event_path, device_path, tmp_path, "false"),
+    )
+
+    def unexpected_lookup(*args, **kwargs):
+        pytest.fail("The CLI looked up a device route without a candidate event")
+
+    monkeypatch.setattr(field_devices.combination, "get_route_details", unexpected_lookup)
+    now = datetime.datetime(2022, 7, 27, 22, tzinfo=datetime.timezone.utc)
+    with time_machine.travel(now, tick=False):
+        field_devices.main()
+    assert json.loads(output_path.read_text()) == []

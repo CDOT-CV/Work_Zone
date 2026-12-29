@@ -3,12 +3,23 @@ import json
 import logging
 from copy import deepcopy
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from tempfile import NamedTemporaryFile
 from typing import Literal
 from wzdx.models.field_device_feed.device_feed import DeviceFeed
 from wzdx.models.field_device_feed.field_device_feature import FieldDeviceFeature
+from wzdx.models.field_device_feed.field_device_status import FieldDeviceStatus
 from wzdx.models.field_device_feed.properties.arrow_board import (
     ArrowBoard,
     ArrowBoardPattern,
+)
+from wzdx.models.field_device_feed.properties.flashing_beacon import (
+    FlashingBeacon,
+    FlashingBeaconFunction,
+)
+from wzdx.models.field_device_feed.properties.location_marker import (
+    LocationMarker,
+    MarkedLocationType,
 )
 from wzdx.models.geometry.geojson_geometry import GeoJsonGeometry
 
@@ -17,9 +28,7 @@ from ..tools import combination, wzdx_translator, geospatial_tools, date_tools
 PROGRAM_NAME = "ExperimentalCombinationFieldDevices"
 PROGRAM_VERSION = "1.0"
 
-ISO_8601_FORMAT_STRING = "%Y-%m-%dT%H:%M:%SZ"
-START_TIME_THRESHOLD_MILLISECONDS = 1000 * 60 * 60 * 24 * 31  # 31 days
-END_TIME_THRESHOLD_MILLISECONDS = 1000 * 60 * 60 * 24 * 31  # 31 days
+FIELD_DEVICE_ROUTE_TOLERANCE_METERS = 100
 
 
 def main(outputPath="./tests/data/output/wzdx_field_devices_combined.json"):
@@ -40,7 +49,7 @@ def main(outputPath="./tests/data/output/wzdx_field_devices_combined.json"):
             wzdx.append({**deepcopy(feed_metadata), "features": [feature]})
     with open(fieldDevicesFile, encoding="utf-8") as device_file:
         field_device_collection = DeviceFeed.model_validate_json(device_file.read())
-    outputPath = output_dir + "/wzdx_experimental.geojson"
+    output_path = Path(output_dir) / "wzdx_experimental.geojson"
     if updateDates == "true":
         now = datetime.now(timezone.utc)
         for feature in field_device_collection.features:
@@ -52,20 +61,22 @@ def main(outputPath="./tests/data/output/wzdx_field_devices_combined.json"):
             properties["start_date"] = start_date
             properties["end_date"] = end_date
 
-    field_device_collection.features = [
-        pre_process_field_device_feature(i) for i in field_device_collection.features
-    ]
-
     combined_events = get_combined_events(field_device_collection.features, wzdx)
+    with NamedTemporaryFile(
+        mode="w", encoding="utf-8", dir=output_path.parent, delete=False
+    ) as output:
+        temporary_path = Path(output.name)
+        try:
+            json.dump(combined_events, output, indent=2)
+            output.close()
+            temporary_path.replace(output_path)
+        finally:
+            output.close()
+            temporary_path.unlink(missing_ok=True)
 
-    if len(combined_events) == 0:
-        print(
-            "No overlapping events found between WZDx and iCone data. See logs for more information."
-        )
-    else:
-        with open(outputPath, "w+") as f:
-            f.write(json.dumps(combined_events, indent=2))
-            print(f"Successfully wrote combined WZDx file to: {outputPath}")
+    if not combined_events:
+        print("No overlapping events found between WZDx road events and field devices.")
+    print(f"Successfully wrote combined WZDx file to: {output_path}")
 
 
 # parse script command line arguments
@@ -168,7 +179,7 @@ def get_combined_events(
     wzdx_msgs: list[dict],
     generate_missing_route_details: bool = True,
 ) -> list[dict]:
-    """Combine/integrate overlapping iCone messages into WZDx messages
+    """Combine overlapping field-device features with WZDx road events.
 
     Args:
         field_device_features (list[FieldDeviceFeature]): WZDx field device features
@@ -179,17 +190,22 @@ def get_combined_events(
     """
     combined_events: list[dict] = []
     filtered_wzdx_msgs = wzdx_translator.filter_wzdx_by_event_status(
-        wzdx_msgs, ["pending", "completed_recently"]
+        [
+            message
+            for message in wzdx_msgs
+            if message["features"][0]["properties"].get("event_status")
+            not in ("cancelled", "canceled")
+        ],
+        ["pending", "completed_recently"],
     )
 
-    for i in identify_overlapping_features(
+    for device, wzdx_msg in identify_overlapping_features(
         field_device_features,
         filtered_wzdx_msgs,
         generate_missing_route_details=generate_missing_route_details,
     ):
-        icone_msg, wzdx_msg = i
         event_status = wzdx_translator.get_event_status(wzdx_msg["features"][0])
-        wzdx = combine_field_device_with_wzdx(icone_msg, wzdx_msg, event_status)
+        wzdx = combine_field_device_with_wzdx(device, wzdx_msg, event_status)
         if wzdx:
             combined_events.append(wzdx)
     return combined_events
@@ -198,80 +214,69 @@ def get_combined_events(
 def combine_field_device_with_wzdx(
     field_device_feature: FieldDeviceFeature,
     wzdx_wzdx: dict,
-    event_status: Literal["active", "pending", "planned", "completed"],
-) -> dict:
-    """Combine iCone message with WZDx message
+    event_status: Literal["active", "pending", "planned", "completed", "completed_recently"],
+) -> dict | None:
+    """Adjust a pending or recently completed road event using field-device data."""
+    if event_status not in ("pending", "completed_recently"):
+        return None
 
-    Args:
-        field_device_feature (FieldDeviceFeature): WZDx field device feature
-        wzdx_wzdx (dict): WZDx message
-        event_status (Literal[&quot;active&quot;, &quot;pending&quot;, &quot;planned&quot;, &quot;completed&quot;]): WZDx event status
+    properties = wzdx_wzdx["features"][0]["properties"]
+    if properties.get("event_status") in ("cancelled", "canceled"):
+        return None
 
-    Returns:
-        dict: Combined WZDx message
-    """
-    combined_event = wzdx_wzdx
-    updated = False
-
+    now = datetime.now(timezone.utc)
+    update_date = date_tools.get_iso_string_from_datetime(now)
+    core_details = properties["core_details"]
     if event_status == "pending":
-        # Start event early
-        # Field device has already been verified to be updated within the past 2 hours
-        combined_event["features"][0]["properties"]["start_date"] = (
-            date_tools.get_iso_string_from_datetime(datetime.now(timezone.utc))
+        properties["start_date"] = update_date
+        date_boundary = "start"
+    else:
+        properties["end_date"] = date_tools.get_iso_string_from_datetime(
+            now + timedelta(hours=2)
         )
-        updated = True
-    elif event_status == "completed_recently":
-        # Keep event open longer
-        # Field device has already been verified to be updated within the past 2 hours
-        combined_event["features"][0]["properties"]["end_date"] = (
-            date_tools.get_iso_string_from_datetime(
-                datetime.now(timezone.utc) + timedelta(hours=2)
-            )
-        )
+        date_boundary = "end"
         device_description = field_device_feature.properties.core_details.description
         if device_description:
-            core_details = combined_event["features"][0]["properties"]["core_details"]
             event_description = core_details.get("description")
             core_details["description"] = (
                 f"{event_description} {device_description}"
                 if event_description
                 else device_description
             )
-        updated = True
-    if updated:
-        update_date = date_tools.get_iso_string_from_datetime(
-            datetime.now(timezone.utc)
-        )
-        combined_event["features"][0]["properties"]["core_details"][
-            "update_date"
-        ] = update_date
-        combined_event["feed_info"]["data_sources"][0]["update_date"] = update_date
 
-        combined_event["features"][0]["properties"][
-            "experimental_source_type"
-        ] = "icone"
-        combined_event["features"][0]["properties"][
-            "experimental_source_id"
-        ] = field_device_feature.id
-        combined_event["features"][0]["properties"][
-            "icone_id"
-        ] = field_device_feature.id
-        combined_event["features"][0]["properties"]["icone_message"] = (
-            field_device_feature.model_dump(
-                by_alias=True, exclude_none=True, mode="json"
-            )
-        )
+    if "event_status" in properties:
+        properties["event_status"] = "active"
+    verified_key = f"is_{date_boundary}_date_verified"
+    if verified_key in properties:
+        properties[verified_key] = False
+    accuracy_key = f"{date_boundary}_date_accuracy"
+    if accuracy_key in properties:
+        properties[accuracy_key] = "estimated"
 
-        for i in ["route_details_start", "route_details_end"]:
-            if i in combined_event:
-                del combined_event[i]
-        return combined_event
-    else:
-        return None
+    core_details["update_date"] = update_date
+    feed_info = wzdx_wzdx.get("feed_info", wzdx_wzdx.get("road_event_feed_info"))
+    if feed_info is not None:
+        feed_info["update_date"] = update_date
+        source_id = core_details.get("data_source_id")
+        if source_id is not None:
+            for source in feed_info.get("data_sources", []):
+                if source.get("data_source_id") == source_id:
+                    source["update_date"] = update_date
+                    break
+
+    properties["experimental_source_type"] = "field-device"
+    properties["experimental_source_id"] = field_device_feature.id
+    properties["field_device_message"] = field_device_feature.model_dump(
+        by_alias=True, exclude_none=True, mode="json"
+    )
+
+    for key in ("route_details_start", "route_details_end"):
+        wzdx_wzdx.pop(key, None)
+    return wzdx_wzdx
 
 
-def get_route_details_for_feature(geometry: GeoJsonGeometry) -> tuple[dict, dict]:
-    """Get route details for iCone message
+def get_route_details_for_feature(geometry: GeoJsonGeometry) -> tuple[dict | None, dict | None]:
+    """Get route details for field-device geometry
 
     Args:
         geometry (GeoJsonGeometry): Geometry object
@@ -291,7 +296,9 @@ def get_route_details_for_feature(geometry: GeoJsonGeometry) -> tuple[dict, dict
             coordinates = [geometry.coordinates[0][0], geometry.coordinates[-1][-1]]
 
     route_details_start = combination.get_route_details(
-        coordinates[0][1], coordinates[0][0]
+        coordinates[0][1],
+        coordinates[0][0],
+        tolerance=FIELD_DEVICE_ROUTE_TOLERANCE_METERS,
     )
 
     if len(coordinates) == 1 or (
@@ -300,8 +307,13 @@ def get_route_details_for_feature(geometry: GeoJsonGeometry) -> tuple[dict, dict
         route_details_end = None
     else:
         route_details_end = combination.get_route_details(
-            coordinates[-1][1], coordinates[-1][0]
+            coordinates[-1][1],
+            coordinates[-1][0],
+            tolerance=FIELD_DEVICE_ROUTE_TOLERANCE_METERS,
         )
+
+        if not route_details_end:
+            return None, None
 
     return route_details_start, route_details_end
 
@@ -333,28 +345,45 @@ def verify_recent(field_device: FieldDeviceFeature) -> bool:
     Returns:
         bool: Is recent information
     """
-    return field_device.properties.core_details.update_date > datetime.now(
-        timezone.utc
-    ) - timedelta(hours=2)
+    now = datetime.now(timezone.utc)
+    update_date = field_device.properties.core_details.update_date
+    return (
+        update_date.utcoffset() is not None
+        and now - timedelta(hours=2) < update_date <= now
+    )
 
 
 def can_adjust_event_dates(field_device: FieldDeviceFeature) -> bool:
-    if not verify_recent(field_device):
-        return False
+    """Require a recent report with a device state that indicates active work."""
     properties = field_device.properties
+    if not verify_recent(field_device) or properties.core_details.device_status not in (
+        FieldDeviceStatus.OK,
+        FieldDeviceStatus.WARNING,
+    ):
+        return False
     if isinstance(properties, ArrowBoard):
         return not properties.is_in_transport_position and properties.pattern not in (
             ArrowBoardPattern.BLANK,
             ArrowBoardPattern.UNKNOWN,
         )
-    return True
+    if isinstance(properties, FlashingBeacon):
+        return (
+            properties.is_flashing is True
+            and properties.function == FlashingBeaconFunction.WORKERS_PRESENT
+        )
+    if isinstance(properties, LocationMarker):
+        return any(
+            location.type == MarkedLocationType.WORK_TRUCK_WITH_LIGHTS_FLASHING
+            for location in properties.marked_locations
+        )
+    return False
 
 
 def identify_overlapping_features(
     field_device_features: list[FieldDeviceFeature],
     wzdx_msgs: list[dict],
     generate_missing_route_details: bool = True,
-) -> list[tuple[dict, dict]]:
+) -> list[tuple[FieldDeviceFeature, dict]]:
     """Identify overlapping WZDx events and field devices
 
     Args:
@@ -362,11 +391,11 @@ def identify_overlapping_features(
         wzdx_msgs (list[dict]): WZDx messages
 
     Returns:
-        list[tuple[dict, dict]]: Overlapping field device and WZDx messages
+        list[tuple[FieldDeviceFeature, dict]]: Overlapping field device and WZDx messages
     """
     field_device_routes: dict[str, list[FieldDeviceFeature]] = {}
     wzdx_event_routes: dict[str, list[dict]] = {}
-    matching_routes: list[tuple[dict, dict]] = []
+    matching_routes: list[tuple[FieldDeviceFeature, dict]] = []
 
     if not field_device_features or not wzdx_msgs:
         return matching_routes
@@ -377,10 +406,21 @@ def identify_overlapping_features(
 
     # Step 1: Add route info to field device features
     for field_device_feature in eligible_field_devices:
+        if not field_device_feature.route_details_start and generate_missing_route_details:
+            pre_process_field_device_feature(field_device_feature)
         if not field_device_feature.route_details_start:
             logging.debug(
                 f"Invalid route details for field device: {field_device_feature.id}"
             )
+            continue
+
+        if any(
+            details and details.get("Distance", 0) > FIELD_DEVICE_ROUTE_TOLERANCE_METERS
+            for details in (
+                field_device_feature.route_details_start,
+                field_device_feature.route_details_end,
+            )
+        ):
             continue
 
         if (
@@ -401,6 +441,9 @@ def identify_overlapping_features(
             field_device_routes[field_device_feature.route_details_start["Route"]] = [
                 field_device_feature
             ]
+
+    if not field_device_routes:
+        return []
 
     # Step 2: Add route info to WZDx messages
     for wzdx in wzdx_msgs:
@@ -453,9 +496,6 @@ def identify_overlapping_features(
         else:
             wzdx_event_routes[route_details_start["Route"]] = [wzdx]
 
-    if not field_device_routes:
-        logging.debug("No routes found for icone")
-        return []
     if not wzdx_event_routes:
         logging.debug("No routes found for wzdx")
         return []
