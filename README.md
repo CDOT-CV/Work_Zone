@@ -24,7 +24,7 @@ The build package tar.gz file will be located in the dist folder.
 
 ## Running the Translators Locally
 
-This set of CWZ and WZDx message translators is set up to be implemented in GCP with App Engines and Dataflows. It is also set up with raw, standard, and enhanced data feeds. This means that to take a raw icone document and generate a CWZ or WZDx message, the raw icone xml document must first be converted to 1 or multiple standard json messages (based on CDOT RTDH specification), and then each standard message may be converted into a single enhanced message. At this point, this data can be combined with other CWZ/WZDx messages, through the [combination scripts](wzdx/experimental_combination/)
+This set of CWZ and WZDx message translators is set up to be implemented in GCP with App Engines and Dataflows. It is also set up with raw, standard, and enhanced data feeds. This means that to take a CDOT planned events document and generate a CWZ or WZDx message, the raw planned event document must first be converted to 1 or multiple standard json messages (based on CDOT RTDH specification), and then each standard message may be converted into a single enhanced message. At this point, this data can be combined with other CWZ/WZDx messages, through the [combination scripts](wzdx/experimental_combination/)
 
 ### Prerequisites
 
@@ -191,19 +191,29 @@ python -m wzdx.standard_to_wzdx.navjoy_translator 'wzdx/sample_files/standard/na
 
 ### Combine WZDx Messages
 
-These combination scripts take in a base WZDx message and an additional icone/navjoy WZDx or Geotab JSON message, and generate an enhanced WZDx message as output.
+These combination scripts take in a base WZDx message and an additional field device/navjoy WZDx or Geotab JSON message, and generate an enhanced WZDx message as output.
 
-### iCone
+### Field Device Feed
 
-Edit the files read in for iCone and WZDx messages in the main method, then run the combination script:
+Insert names for the files read in for field device feed and WZDx messages in the below combination script and then run:
 
 ```
-python icone.py wzdxFile.geojson ./iconeDirectory --outputDir ./ --updateDates true
+python -m wzdx.experimental_combination.field_devices wzdxFile.geojson deviceFeedFile.geojson --outputDir ./ --updateDates false
+```
+
+The script writes the changed events to `wzdx_experimental.geojson` as a JSON list, or an empty list when no events match. It skips cancelled events and uses device reports from the preceding two hours. Devices must be operational and report a nonblank deployed arrow board, a flashing workers-present beacon, or a location marker for a work truck with lights flashing. Device route lookups use a 100-meter tolerance. Output records identify the device through `experimental_source_id` and `field_device_message`.
+
+### Legacy iCone combination
+
+For existing iCone RTDH standard messages, use the legacy combiner:
+
+```
+python -m wzdx.experimental_combination.icone wzdxFile.geojson ./iconeDirectory --outputDir ./ --updateDates true
 ```
 
 ### Navjoy 568 form
 
-Edit the files read in for navjoy and WZDx messages in the main method, then run the combination script:
+Insert names for the files read in for navjoy-568 and WZDx messages in the below combination script and then run:
 
 ```
 python navjoy.py wzdxFile.geojson navjoyWzdxFile.geojson --outputDir ./ --updateDates true
@@ -211,7 +221,7 @@ python navjoy.py wzdxFile.geojson navjoyWzdxFile.geojson --outputDir ./ --update
 
 ### Geotab Vehicle (ATMA)
 
-Edit the files read in for geotab_avl and WZDx messages in the main method, then run the combination script:
+Insert names for the files read in for geotab_avl and WZDx messages in the below combination script and then run:
 
 ```
 python attenuator.py wzdxFile.geojson geotabFile.json --outputDir ./ --updateDates true
