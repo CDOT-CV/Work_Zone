@@ -1,6 +1,7 @@
 import datetime
 import json
 import sys
+import os
 from copy import deepcopy
 from pathlib import Path
 
@@ -178,7 +179,7 @@ def overlapping_event_and_device(monkeypatch):
     monkeypatch.setattr(
         field_devices.combination,
         "get_route_details",
-        lambda lat, lon, **kwargs: {"Route": "159A", "Measure": 5},
+        lambda lat, lon, **kwargs: {"Route": "159A", "Measure": 5, "Distance": 1},
     )
     return event, device
 
@@ -363,8 +364,8 @@ def test_reopening_updates_status_provenance_and_matching_source(
     feed_info = event.pop("feed_info")
     event[header] = feed_info
     properties = event["features"][0]["properties"]
-    properties["route_details_start"] = {"Route": "159A", "Measure": 4}
-    properties["route_details_end"] = {"Route": "159A", "Measure": 6}
+    properties["route_details_start"] = {"Route": "159A", "Measure": 4, "Distance": 1}
+    properties["route_details_end"] = {"Route": "159A", "Measure": 6, "Distance": 1}
     properties["is_end_date_verified"] = True
     properties["end_date_accuracy"] = "verified"
     first_source = feed_info["data_sources"][0]
@@ -414,6 +415,7 @@ def test_cli_replaces_previous_output_when_no_events_qualify(
     device_path.write_text(json.dumps({"feed_info": event["feed_info"], "features": [device]}))
     output_path = tmp_path / "wzdx_experimental.geojson"
     output_path.write_text("previous results")
+    output_path.chmod(0o640)
     monkeypatch.setattr(
         field_devices,
         "parse_rtdh_arguments",
@@ -428,3 +430,67 @@ def test_cli_replaces_previous_output_when_no_events_qualify(
     with time_machine.travel(now, tick=False):
         field_devices.main()
     assert json.loads(output_path.read_text()) == []
+    if os.name == "posix":
+        assert output_path.stat().st_mode & 0o777 == 0o640
+
+
+@pytest.mark.parametrize("reason", ["old", "wrong-id", "marker", "missing", "far"])
+def test_unrelated_reports_cannot_reopen_event(overlapping_event_and_device, reason):
+    event, device = overlapping_event_and_device
+    details = device["properties"]["core_details"]
+    route = {"Route": "159A", "Measure": 5, "Distance": 1}
+    event.update(route_details_start=route, route_details_end=route)
+    if reason == "old":
+        details["update_date"] = "2022-07-27T21:00:00Z"
+    elif reason == "wrong-id":
+        details["road_event_ids"] = ["another-event"]
+    elif reason == "marker":
+        details["device_type"] = "location-marker"
+        device["properties"] = {
+            "core_details": details,
+            "marked_locations": [
+                {"type": "work-truck-with-lights-flashing", "road_event_id": "other"},
+                {"type": "road-event-start", "road_event_id": event["features"][0]["id"]},
+            ],
+        }
+    elif reason == "far":
+        event["route_details_end"] = dict(route, Distance=5000)
+    feature = FieldDeviceFeature.model_validate(device)
+    feature.route_details_start = dict(route)
+    if reason == "missing":
+        del feature.route_details_start["Distance"]
+    with time_machine.travel("2022-07-27T22:00:00Z", tick=False):
+        assert field_devices.get_combined_events([feature], [event], False) == []
+
+
+@pytest.mark.parametrize("failed_endpoint", ["device", "event"])
+def test_gis_failure_preserves_last_output(
+    overlapping_event_and_device, monkeypatch, tmp_path, failed_endpoint
+):
+    event, device = overlapping_event_and_device
+    event_path = tmp_path / "events.json"
+    event_path.write_text(json.dumps(event))
+    camera = deepcopy(device)
+    camera["properties"]["core_details"]["device_type"] = "camera"
+    camera["properties"].update(
+        image_url="ftp://example.org/image.png", image_timestamp="2022-07-27T21:00:00Z"
+    )
+    device_path = tmp_path / "devices.json"
+    device_path.write_text(json.dumps({
+        "feed_info": event["feed_info"], "features": [camera, device]
+    }))
+    output = tmp_path / "wzdx_experimental.geojson"
+    output.write_text("previous results")
+    monkeypatch.setattr(field_devices, "parse_rtdh_arguments",
+                        lambda: (event_path, device_path, tmp_path, "false"))
+
+    def lookup(lat, lon, **kwargs):
+        if failed_endpoint == "event" and "tolerance" in kwargs:
+            return {"Route": "159A", "Measure": 5, "Distance": 1}
+        return None
+
+    monkeypatch.setattr(field_devices.combination, "get_route_details", lookup)
+    with time_machine.travel("2022-07-27T22:00:00Z", tick=False):
+        with pytest.raises(RuntimeError, match="GIS lookup failed"):
+            field_devices.main()
+    assert output.read_text() == "previous results"

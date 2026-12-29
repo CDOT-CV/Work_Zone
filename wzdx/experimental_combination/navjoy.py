@@ -1,4 +1,5 @@
 import argparse
+from copy import deepcopy
 import json
 
 from ..tools import combination, date_tools, wzdx_translator
@@ -87,21 +88,26 @@ def get_combined_events(
     Returns:
         list[dict]: Combined WZDx messages
     """
-    combined_events = []
-    active_navjoy_wzdx_msgs = wzdx_translator.filter_active_wzdx(navjoy_wzdx_msgs)
-    active_wzdx_msgs = wzdx_translator.filter_active_wzdx(wzdx_msgs)
-    for i in combination.identify_overlapping_features_wzdx(
-        active_navjoy_wzdx_msgs,
-        active_wzdx_msgs,
+    matches = combination.identify_overlapping_features_wzdx(
+        wzdx_translator.filter_active_wzdx(navjoy_wzdx_msgs),
+        wzdx_translator.filter_active_wzdx(wzdx_msgs),
         generate_missing_route_details=generate_missing_route_details,
-    ):
-        navjoy_msg, wzdx_msg = i
-        event_status = wzdx_translator.get_event_status(wzdx_msg["features"][0])
-        if event_status in ["active"]:
-            combined = combine_navjoy_with_wzdx(navjoy_msg, wzdx_msg)
-            wzdx_msg["features"] = combined["features"]
-            combined_events.append(wzdx_msg)
-    return combined_events
+    )
+    # Choose one restriction per event. Use the form ID to break equal-speed ties.
+    selected = {}
+    for form, event in matches:
+        feature = form["features"][0]
+        speed = feature["properties"].get("reduced_speed_limit_kph")
+        if speed is None:
+            continue
+        key = event["features"][0]["id"]
+        rank = (speed, feature["id"])
+        if key not in selected or rank < selected[key][0]:
+            selected[key] = (rank, form, event)
+    return [
+        combine_navjoy_with_wzdx(form, event)
+        for _, form, event in selected.values()
+    ]
 
 
 def combine_navjoy_with_wzdx(navjoy_wzdx: dict, wzdx_wzdx: dict) -> dict:
@@ -114,22 +120,17 @@ def combine_navjoy_with_wzdx(navjoy_wzdx: dict, wzdx_wzdx: dict) -> dict:
     Returns:
         dict: Combined WZDx message
     """
-    combined_event = wzdx_wzdx
-
-    combined_feature = combined_event["features"][0]
-
-    combined_feature["properties"]["reduced_speed_limit_kph"] = navjoy_wzdx["features"][
-        0
-    ]["properties"]["reduced_speed_limit_kph"]
-    combined_feature["properties"]["core_details"][
-        "description"
-    ] += f" Moving area updated by Geotab ATMA {combined_feature['id']}"
-
-    # add fields for traceability
-    combined_feature["properties"]["experimental_source_type"] = "navjoy"
-    combined_feature["properties"]["experimental_source_id"] = combined_feature["id"]
-    combined_feature["properties"]["navjoy_id"] = combined_feature["id"]
-    combined_feature["properties"]["navjoy_message"] = navjoy_wzdx
+    combined_event = deepcopy(wzdx_wzdx)
+    properties = combined_event["features"][0]["properties"]
+    form = navjoy_wzdx["features"][0]
+    properties["reduced_speed_limit_kph"] = form["properties"]["reduced_speed_limit_kph"]
+    core = properties["core_details"]
+    description = core.get("description") or ""
+    core["description"] = f"{description} Speed limit updated by NavJoy 568 {form['id']}".strip()
+    properties["experimental_source_type"] = "navjoy"
+    properties["experimental_source_id"] = form["id"]
+    properties["navjoy_id"] = form["id"]
+    properties["navjoy_message"] = navjoy_wzdx
 
     for i in ["route_details_start", "route_details_end"]:
         if i in combined_event:

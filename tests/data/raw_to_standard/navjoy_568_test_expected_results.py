@@ -456,7 +456,7 @@ test_generate_standard_messages_from_string_expected = [
                 "justification": "Repairing and replacing the bridge. Crews will be roadside, various alternating single lane closures.",
                 "reduced_speed_limit": "35",
                 "start_timestamp": 1627905600000,
-                "end_timestamp": 1627905600000,
+                "end_timestamp": 1635552000000,
             },
             "detail": {
                 "road_name": "US-85",
@@ -504,7 +504,7 @@ test_generate_standard_messages_from_string_expected = [
                 "justification": "Repairing and replacing the bridge. Crews will be roadside, various alternating single lane closures.",
                 "reduced_speed_limit": "35",
                 "start_timestamp": 1627905600000,
-                "end_timestamp": 1627905600000,
+                "end_timestamp": 1635552000000,
             },
             "detail": {
                 "road_name": "US-85",
@@ -552,7 +552,7 @@ test_generate_standard_messages_from_string_expected = [
                 "justification": "Crews will be roadside restriping in various alternating lane closures.",
                 "reduced_speed_limit": "35",
                 "start_timestamp": 1623070800000,
-                "end_timestamp": 1623070800000,
+                "end_timestamp": 1624662000000,
             },
             "detail": {
                 "road_name": "US-85",
@@ -600,7 +600,7 @@ test_generate_standard_messages_from_string_expected = [
                 "justification": "Crews will be roadside restriping in various alternating lane closures.",
                 "reduced_speed_limit": "35",
                 "start_timestamp": 1623070800000,
-                "end_timestamp": 1623070800000,
+                "end_timestamp": 1624662000000,
             },
             "detail": {
                 "road_name": "US-85",

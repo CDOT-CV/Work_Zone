@@ -937,11 +937,9 @@ def create_rtdh_standard_msg(
         # Since there is no end date, assume still active, set end date in future (12 hours + n days until after current time)
         end_date = start_date + datetime.timedelta(hours=12)
 
-        delta_days = (now - end_date).days
-        if delta_days > 0:
-            end_date = end_date + datetime.timedelta(days=delta_days)
-
         end_date = end_date.replace(second=0, microsecond=0)
+        if end_date <= now:
+            end_date += datetime.timedelta(days=(now - end_date).days + 1)
 
     types_of_work, work_zone_type = map_event_type(
         pd.get("properties/type", default="")

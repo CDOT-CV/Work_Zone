@@ -255,3 +255,25 @@ def test_gis_no_nearby_route_remains_an_empty_match():
 
     assert api.get_route_and_measure((37.15, -84.11)) == {}
     assert api._make_web_request.call_count == 1
+
+
+@pytest.mark.parametrize("operation", ["getCachedRequest", "setCachedRequest"])
+def test_cache_failure_preserves_primary_result(operation):
+    api = cdot_geospatial_api.GeospatialApi(
+        **{operation: MagicMock(side_effect=OSError("offline"))},
+        BACKUP_BASE_URL="https://backup.example",
+    )
+    api._make_web_request = MagicMock(return_value='{"routes": ["159A"]}')
+    assert api.get_routes_list() == ["159A"]
+    assert api._make_web_request.call_count == 1
+
+
+@pytest.mark.parametrize("heading", [0, 359])
+def test_northbound_heading_crosses_zero(heading):
+    api = cdot_geospatial_api.GeospatialApi()
+    attributes = dict(Route="159A", Measure=5, Distance=1, MMin=0, MMax=10)
+    api._make_cached_web_request = MagicMock(
+        return_value={"features": [{"attributes": attributes}]}
+    )
+    api.get_route_between_measures = MagicMock(return_value=[[-105, 37], [-105, 38]])
+    assert api.get_route_and_measure((37, -105), heading)["Direction"] == "+"

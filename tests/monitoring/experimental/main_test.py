@@ -323,3 +323,12 @@ def test_compare_features_invalid():
     actual_diff = main.compare_features(prod_feature, experimental_feature)
 
     assert actual_diff == expected_diff
+
+
+def test_feed_request_keeps_api_key_out_of_logs(monkeypatch, caplog):
+    from unittest.mock import MagicMock
+
+    monkeypatch.setattr(main.urllib.request, "urlopen", MagicMock())
+    with caplog.at_level("INFO"):
+        main.get_wzdx_data("https://example.org/feed", "test-credential")
+    assert "test-credential" not in caplog.text

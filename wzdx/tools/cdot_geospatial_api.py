@@ -166,7 +166,7 @@ class GeospatialApi:
             "Distance": float(resp["features"][0]["attributes"]["Distance"]),
         }
 
-        if heading:
+        if heading is not None:
             step = 0.1  # miles, ~500 ft
             route = route_details["Route"]
             measure = route_details["Measure"]
@@ -188,9 +188,10 @@ class GeospatialApi:
             )
             bearing = geospatial_tools.get_heading_from_coordinates(coords)
 
-            if bearing > 180:
-                bearing -= 360
-            if abs(bearing - heading) < 90:
+            if bearing is None:
+                return None
+            difference = (bearing - heading + 180) % 360 - 180
+            if abs(difference) < 90:
                 route_details["Direction"] = "+"
             else:
                 route_details["Direction"] = "-"
@@ -260,8 +261,10 @@ class GeospatialApi:
         # TODO: Integrate direction to determine whether to add/subtract distance
         if not routeDetails:
             latLng = self.get_point_at_measure(routeId, startMeasure)
+            if not latLng:
+                return None
             routeDetails = self.get_route_and_measure(latLng, heading)
-            if not latLng or not routeDetails:
+            if not routeDetails:
                 logging.warning(
                     "get_route_geometry_ahead failed to get route details for routeId: {routeId}, startMeasure: {startMeasure}, heading: {heading}"
                 )
@@ -414,17 +417,20 @@ class GeospatialApi:
         logging.debug(f"Making GET request to GIS server for {source} with url {url}")
         startTime = time.time()
         try:
-            cached_response = self.getCachedRequest(url)
             result = None
-            if cached_response:
-                try:
+            try:
+                cached_response = self.getCachedRequest(url)
+                if cached_response:
                     result = self._decode_web_response(cached_response)
-                except ValueError as error:
-                    logging.warning("Ignoring invalid cached GIS response for %s: %s", url, error)
+            except Exception as error:
+                logging.warning("GIS cache read failed for %s: %s", source, error)
             if result is None:
                 response = self._make_web_request(url, timeout=timeout)
                 result = self._decode_web_response(response)
-                self.setCachedRequest(url, response)
+                try:
+                    self.setCachedRequest(url, response)
+                except Exception as error:
+                    logging.warning("GIS cache write failed for %s: %s", source, error)
             self.responseTimes.append(time.time() - startTime)
             logging.debug(
                 f"Average Response Time: {sum(self.responseTimes)/len(self.responseTimes)}"

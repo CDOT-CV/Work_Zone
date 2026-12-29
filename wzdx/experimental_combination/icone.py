@@ -1,8 +1,8 @@
 import argparse
 import json
 import logging
-from datetime import datetime, timedelta
-import glob
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
 from typing import Literal
 
 from ..tools import combination, wzdx_translator, geospatial_tools, date_tools
@@ -17,31 +17,29 @@ END_TIME_THRESHOLD_MILLISECONDS = 1000 * 60 * 60 * 24 * 31  # 31 days
 
 def main(outputPath="./tests/data/output/wzdx_icone_combined.json"):
     wzdxFile, iconeDirectory, output_dir, updateDates = parse_rtdh_arguments()
-    wzdx = json.loads(open(wzdxFile, "r").read())
+    wzdx = json.loads(Path(wzdxFile).read_text(encoding="utf-8"))
+    if isinstance(wzdx, dict):
+        wzdx = [wzdx]
     icone = [
-        json.loads(open(f_name).read())
-        for f_name in glob.glob(f"${iconeDirectory}/*.json")
+        json.loads(path.read_text(encoding="utf-8"))
+        for path in sorted(Path(iconeDirectory).glob("*.json"))
     ]
-    outputPath = output_dir + "/wzdx_experimental.geojson"
+    outputPath = Path(output_dir) / "wzdx_experimental.geojson"
     if updateDates == "true":
-        for i in icone:
-            i["rtdh_timestamp"] = date_tools.get_current_ts_millis() / 1000
-            i["event"]["header"]["start_timestamp"] = (
-                date_tools.get_iso_string_from_datetime(
-                    datetime.now() - timedelta(days=1)
-                )
+        now = datetime.now(timezone.utc)
+        for message in icone:
+            message["rtdh_timestamp"] = now.timestamp()
+            header = message["event"]["header"]
+            header["start_timestamp"] = date_tools.date_to_unix(now - timedelta(minutes=30))
+            header["end_timestamp"] = date_tools.date_to_unix(now + timedelta(hours=4))
+        for message in wzdx:
+            properties = message["features"][0]["properties"]
+            properties["start_date"] = date_tools.get_iso_string_from_datetime(
+                now - timedelta(days=2)
             )
-            i["features"][0]["properties"]["end_date"] = (
-                date_tools.get_iso_string_from_datetime(
-                    datetime.now() + timedelta(hours=4)
-                )
+            properties["end_date"] = date_tools.get_iso_string_from_datetime(
+                now - timedelta(hours=2)
             )
-        wzdx[0]["features"][0]["properties"]["start_date"] = (
-            date_tools.get_iso_string_from_datetime(datetime.now() - timedelta(days=2))
-        )
-        wzdx[0]["features"][0]["properties"]["end_date"] = (
-            date_tools.get_iso_string_from_datetime(datetime.now() - timedelta(hours=2))
-        )
 
     combined_events = get_combined_events(icone, wzdx)
 
@@ -72,7 +70,7 @@ def parse_rtdh_arguments() -> tuple[str, str, str, str]:
         "--version", action="version", version=f"{PROGRAM_NAME} {PROGRAM_VERSION}"
     )
     parser.add_argument("wzdxFile", help="planned event file path")
-    parser.add_argument("iconeJsonDirectory", help="planned event file path")
+    parser.add_argument("iconeJsonDirectory", help="iCone standard message directory")
     parser.add_argument(
         "--outputDir", required=False, default="./", help="output directory"
     )
@@ -84,7 +82,7 @@ def parse_rtdh_arguments() -> tuple[str, str, str, str]:
     )
 
     args = parser.parse_args()
-    return args.wzdxFile, args.iconeDirectory, args.outputDir, args.updateDates
+    return args.wzdxFile, args.iconeJsonDirectory, args.outputDir, args.updateDates
 
 
 def get_direction_from_route_details(route_details: dict) -> str:
@@ -176,10 +174,11 @@ def combine_icone_with_wzdx(
         )
         updated = True
     elif event_status == "completed_recently":
+        start = date_tools.parse_datetime_from_unix(
+            icone_standard["event"]["header"]["start_timestamp"]
+        )
         combined_event["features"][0]["properties"]["end_date"] = (
-            date_tools.get_iso_string_from_unix(
-                icone_standard["event"]["header"]["start_timestamp"] + 60 * 60
-            )
+            date_tools.get_iso_string_from_datetime(start + timedelta(hours=1))
         )
         combined_event["features"][0]["properties"]["core_details"]["description"] += (
             " " + icone_standard["event"]["header"]["description"]
@@ -270,15 +269,20 @@ def validate_dates(icone: dict, wzdx: dict) -> bool:
     wzdx_end_date = date_tools.get_unix_from_iso_string(
         wzdx["features"][0]["properties"]["end_date"]
     )
-    icone_start_date = icone["event"]["header"]["start_timestamp"] * 1000
-    icone_end_date = (
-        icone["event"]["header"]["end_timestamp"] * 100
-        if icone["event"]["header"]["end_timestamp"]
-        else None
-    )
-    return wzdx_start_date - icone_start_date < START_TIME_THRESHOLD_MILLISECONDS or (
-        icone_end_date is None
-        or icone_end_date - wzdx_end_date < END_TIME_THRESHOLD_MILLISECONDS
+    header = icone["event"]["header"]
+    start = date_tools.parse_datetime_from_unix(header.get("start_timestamp"))
+    end = date_tools.parse_datetime_from_unix(header.get("end_timestamp"))
+    if not start or wzdx_start_date is None or wzdx_end_date is None:
+        return False
+    if end is not None and end < start:
+        return False
+    # Compare the gap between the intervals in milliseconds.
+    return (
+        date_tools.date_to_unix(start) <= wzdx_end_date + END_TIME_THRESHOLD_MILLISECONDS
+        and (
+            end is None
+            or date_tools.date_to_unix(end) >= wzdx_start_date - START_TIME_THRESHOLD_MILLISECONDS
+        )
     )
 
 
@@ -334,12 +338,7 @@ def identify_overlapping_features_icone(
 
     # Step 2: Add route info to WZDx messages
     for wzdx in wzdx_msgs:
-        wzdx["route_details_start"] = wzdx["features"][0]["properties"].get(
-            "route_details_start"
-        )
-        wzdx["route_details_end"] = wzdx["features"][0]["properties"].get(
-            "route_details_end"
-        )
+        combination.load_stored_routes(wzdx)
         if (
             wzdx.get("route_details_start")
             and not wzdx.get("route_details_end")

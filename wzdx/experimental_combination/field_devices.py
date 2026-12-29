@@ -1,6 +1,7 @@
 import argparse
 import json
 import logging
+import stat
 from copy import deepcopy
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -29,6 +30,7 @@ PROGRAM_NAME = "ExperimentalCombinationFieldDevices"
 PROGRAM_VERSION = "1.0"
 
 FIELD_DEVICE_ROUTE_TOLERANCE_METERS = 100
+ROAD_EVENT_ROUTE_TOLERANCE_METERS = 100
 
 
 def main(outputPath="./tests/data/output/wzdx_field_devices_combined.json"):
@@ -69,6 +71,8 @@ def main(outputPath="./tests/data/output/wzdx_field_devices_combined.json"):
         try:
             json.dump(combined_events, output, indent=2)
             output.close()
+            if output_path.exists():
+                temporary_path.chmod(stat.S_IMODE(output_path.stat().st_mode))
             temporary_path.replace(output_path)
         finally:
             output.close()
@@ -231,6 +235,9 @@ def combine_field_device_with_wzdx(
         properties["start_date"] = update_date
         date_boundary = "start"
     else:
+        end = date_tools.parse_datetime_from_iso_string(properties["end_date"])
+        if not end or end.utcoffset() is None or field_device_feature.properties.core_details.update_date <= end:
+            return None
         properties["end_date"] = date_tools.get_iso_string_from_datetime(
             now + timedelta(hours=2)
         )
@@ -301,6 +308,8 @@ def get_route_details_for_feature(geometry: GeoJsonGeometry) -> tuple[dict | Non
         tolerance=FIELD_DEVICE_ROUTE_TOLERANCE_METERS,
     )
 
+    if route_details_start is None:
+        raise RuntimeError("GIS lookup failed for field device start")
     if len(coordinates) == 1 or (
         len(coordinates) == 2 and coordinates[0] == coordinates[1]
     ):
@@ -312,8 +321,10 @@ def get_route_details_for_feature(geometry: GeoJsonGeometry) -> tuple[dict | Non
             tolerance=FIELD_DEVICE_ROUTE_TOLERANCE_METERS,
         )
 
+        if route_details_end is None:
+            raise RuntimeError("GIS lookup failed for field device end")
         if not route_details_end:
-            return None, None
+            return {}, None
 
     return route_details_start, route_details_end
 
@@ -379,6 +390,26 @@ def can_adjust_event_dates(field_device: FieldDeviceFeature) -> bool:
     return False
 
 
+def within_route_limit(details: dict, limit: float) -> bool:
+    distance = details.get("Distance")
+    return type(distance) in (int, float) and 0 <= distance <= limit
+
+
+def applies_to_event(device: FieldDeviceFeature, feature: dict) -> bool:
+    properties = device.properties
+    event_id = feature.get("id")
+    event_ids = properties.core_details.road_event_ids
+    if event_ids is not None and event_id not in event_ids:
+        return False
+    if isinstance(properties, LocationMarker):
+        return any(
+            location.type == MarkedLocationType.WORK_TRUCK_WITH_LIGHTS_FLASHING
+            and location.road_event_id in (None, event_id)
+            for location in properties.marked_locations
+        )
+    return True
+
+
 def identify_overlapping_features(
     field_device_features: list[FieldDeviceFeature],
     wzdx_msgs: list[dict],
@@ -415,7 +446,8 @@ def identify_overlapping_features(
             continue
 
         if any(
-            details and details.get("Distance", 0) > FIELD_DEVICE_ROUTE_TOLERANCE_METERS
+            details is not None
+            and not within_route_limit(details, FIELD_DEVICE_ROUTE_TOLERANCE_METERS)
             for details in (
                 field_device_feature.route_details_start,
                 field_device_feature.route_details_end,
@@ -447,12 +479,7 @@ def identify_overlapping_features(
 
     # Step 2: Add route info to WZDx messages
     for wzdx in wzdx_msgs:
-        wzdx["route_details_start"] = wzdx["features"][0]["properties"].get(
-            "route_details_start"
-        )
-        wzdx["route_details_end"] = wzdx["features"][0]["properties"].get(
-            "route_details_end"
-        )
+        combination.load_stored_routes(wzdx)
         if (
             wzdx.get("route_details_start")
             and not wzdx.get("route_details_end")
@@ -474,6 +501,8 @@ def identify_overlapping_features(
                 combination.get_route_details_for_wzdx(wzdx["features"][0])
             )
 
+            if route_details_start is None or route_details_end is None:
+                raise RuntimeError("GIS lookup failed for road event")
             if not route_details_start or not route_details_end:
                 logging.debug(f"Missing WZDx route details {wzdx['features'][0]['id']}")
                 continue
@@ -483,6 +512,11 @@ def identify_overlapping_features(
             route_details_start = wzdx["route_details_start"]
             route_details_end = wzdx["route_details_end"]
 
+        if not all(
+            within_route_limit(details, ROAD_EVENT_ROUTE_TOLERANCE_METERS)
+            for details in (route_details_start, route_details_end)
+        ):
+            continue
         if route_details_start["Route"] != route_details_end["Route"]:
             logging.debug(f"Mismatched routes for feature {wzdx['features'][0]['id']}")
             continue
@@ -506,7 +540,8 @@ def identify_overlapping_features(
 
         for match_field_device in matching_field_device_routes:
             for match_wzdx in wzdx_matched_msgs:
-                # require routes to overlap, directionality to match, and dates to match
+                if not applies_to_event(match_field_device, match_wzdx["features"][0]):
+                    continue
                 if combination.does_route_overlap(
                     match_field_device.model_dump(), match_wzdx
                 ) and validate_directionality_wzdx_field_device(

@@ -201,7 +201,7 @@ Insert names for the files read in for field device feed and WZDx messages in th
 python -m wzdx.experimental_combination.field_devices wzdxFile.geojson deviceFeedFile.geojson --outputDir ./ --updateDates false
 ```
 
-The script writes the changed events to `wzdx_experimental.geojson` as a JSON list, or an empty list when no events match. It skips cancelled events and uses device reports from the preceding two hours. Devices must be operational and report a nonblank deployed arrow board, a flashing workers-present beacon, or a location marker for a work truck with lights flashing. Device route lookups use a 100-meter tolerance. Output records identify the device through `experimental_source_id` and `field_device_message`.
+The script writes the changed events to `wzdx_experimental.geojson` as a JSON list, or an empty list when no events match. It skips cancelled events and uses device reports from the preceding two hours. Devices must be operational and report a nonblank deployed arrow board, a flashing workers-present beacon, or a location marker for a work truck with lights flashing. Device and road-event endpoints must each have a measured route distance of at most 100 meters. Explicit event IDs constrain matching. Reopening requires a report after the event ended. GIS lookup failures abort the run and preserve the previous output. Output records identify the device through `experimental_source_id` and `field_device_message`.
 
 ### Legacy iCone combination
 

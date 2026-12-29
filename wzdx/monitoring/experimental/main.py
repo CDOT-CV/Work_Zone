@@ -43,7 +43,7 @@ def upload_logs(contents, path, bucket_name):
 def get_wzdx_data(endpoint, apiKey):
     # format URL with username, password, and file path
     url = f"{endpoint}?apiKey={apiKey}"
-    logging.info(f"Making request to ${url}")
+    logging.info("Fetching WZDx feed")
 
     # Download and decode file to string
     file_contents = urllib.request.urlopen(url).read().decode("utf-8-sig")

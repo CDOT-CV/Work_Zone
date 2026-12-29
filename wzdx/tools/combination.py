@@ -171,6 +171,13 @@ def get_route_details_for_wzdx(wzdx_feature):
     return route_details_start, route_details_end
 
 
+def load_stored_routes(message):
+    """Use feature routes when available, falling back to add_route_details output."""
+    properties = message["features"][0]["properties"]
+    for key in ("route_details_start", "route_details_end"):
+        message[key] = properties.get(key) or message.get(key)
+
+
 def identify_overlapping_features_wzdx(
     wzdx_msgs_1,
     wzdx_msgs_2,
@@ -184,13 +191,7 @@ def identify_overlapping_features_wzdx(
 
     # Step 1: Add route info to iCone messages
     for wzdx_1 in wzdx_msgs_1:
-        wzdx_1["route_details_start"] = wzdx_1["features"][0]["properties"].get(
-            "route_details_start"
-        )
-        wzdx_1["route_details_end"] = wzdx_1["features"][0]["properties"].get(
-            "route_details_end"
-        )
-
+        load_stored_routes(wzdx_1)
         if (
             wzdx_1.get("route_details_start")
             and not wzdx_1.get("route_details_end")
@@ -236,13 +237,7 @@ def identify_overlapping_features_wzdx(
 
     # Step 2: Add route info to WZDx messages
     for wzdx_2 in wzdx_msgs_2:
-        wzdx_2["route_details_start"] = wzdx_2["features"][0]["properties"].get(
-            "route_details_start"
-        )
-        wzdx_2["route_details_end"] = wzdx_2["features"][0]["properties"].get(
-            "route_details_end"
-        )
-
+        load_stored_routes(wzdx_2)
         if (
             wzdx_2.get("route_details_start")
             and not wzdx_2.get("route_details_end")

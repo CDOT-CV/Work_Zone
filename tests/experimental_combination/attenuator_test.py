@@ -211,3 +211,31 @@ def test_get_combined_events_no_requests(combination_patch):
         attenuator.get_combined_events(geotab_msgs, wzdx_msgs)
 
     combination_patch.get_route_details_for_wzdx.assert_not_called()
+
+
+def test_matching_reuses_routes_and_returns_each_event(monkeypatch):
+    from copy import deepcopy
+    from pathlib import Path
+
+    vehicle = json.loads(Path(
+        "tests/data/experimental_combination/geotab/geotab_msgs_single.json"
+    ).read_text())[0]
+    vehicle["route_details_start"] = {"Route": "159A", "Measure": 5}
+    event = json.loads(Path("tests/data/wzdx.json").read_text())
+    event["route_details_start"] = {"Route": "159A", "Measure": 4}
+    event["route_details_end"] = {"Route": "159A", "Measure": 6}
+    second = deepcopy(event)
+    second["features"][0]["id"] = "second"
+
+    def unexpected_lookup(*args, **kwargs):
+        raise AssertionError("Unexpected route lookup")
+
+    monkeypatch.setattr(attenuator.cdot_geospatial_api, "GeospatialApi", unexpected_lookup)
+    source = vehicle["avl_location"]["source"]
+    source["collection_timestamp"] = "invalid"
+    assert not attenuator.validate_dates(vehicle, event)
+    source["collection_timestamp"] = datetime.datetime(
+        2022, 7, 27, 20, tzinfo=datetime.timezone.utc
+    )
+    matches = attenuator.identify_overlapping_features([vehicle], [event, second], False)
+    assert [match[1] for match in matches] == [event, second]
