@@ -63,8 +63,9 @@ class GeospatialApi:
         Returns:
             str: Decoded response from the request
         """
-        resp = requests.get(url, timeout=timeout).content.decode("utf-8")
-        return resp
+        response = requests.get(url, timeout=timeout)
+        response.raise_for_status()
+        return response.content.decode("utf-8")
 
     def get_routes_list(self) -> list[dict | None]:
         """Return a list of all known routes and mile markers
@@ -379,6 +380,18 @@ class GeospatialApi:
         """
         return route_id.lower().endswith("_dec")
 
+    @staticmethod
+    def _decode_web_response(response: str) -> dict:
+        decoded = json.loads(response)
+        if not isinstance(decoded, dict):
+            raise ValueError("Expected a JSON object from the GIS service")
+        # MeasureAtPoint reports a successful lookup with no nearby route this way.
+        if decoded.get("error") == "0 features found.":
+            return {"features": []}
+        if "error" in decoded:
+            raise ValueError(f"GIS service returned an error: {decoded['error']}")
+        return decoded
+
     def _make_cached_web_request(
         self,
         url: str,
@@ -401,23 +414,23 @@ class GeospatialApi:
         logging.debug(f"Making GET request to GIS server for {source} with url {url}")
         startTime = time.time()
         try:
-            response = self.getCachedRequest(url)
-            if not response:
+            cached_response = self.getCachedRequest(url)
+            result = None
+            if cached_response:
+                try:
+                    result = self._decode_web_response(cached_response)
+                except ValueError as error:
+                    logging.warning("Ignoring invalid cached GIS response for %s: %s", url, error)
+            if result is None:
                 response = self._make_web_request(url, timeout=timeout)
+                result = self._decode_web_response(response)
                 self.setCachedRequest(url, response)
             self.responseTimes.append(time.time() - startTime)
             logging.debug(
                 f"Average Response Time: {sum(self.responseTimes)/len(self.responseTimes)}"
             )
             logging.debug("Max Response Time: " + str(max(self.responseTimes)))
-
-            try:
-                return json.loads(response)
-            except json.JSONDecodeError as e:
-                logging.error(
-                    f"Failed to decode JSON response for {source} with url: {url}. Timeout: {timeout}. Error: {e}. Response content: {response}"
-                )
-                raise e
+            return result
         except Exception as e:
             if retryOnTimeout and isinstance(e, requests.exceptions.Timeout):
                 logging.debug(

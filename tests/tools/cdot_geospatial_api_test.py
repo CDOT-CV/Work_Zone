@@ -204,3 +204,54 @@ def test_transport_failure_uses_backup(error, retry_on_timeout, expected_timeout
         call("https://backup.example/Routes?f=pjson", timeout=expected_timeouts[-1])
     )
     assert api._make_web_request.call_args_list == expected_calls
+
+
+@pytest.mark.parametrize("invalid_response", ['<html>', '{"error":{"code":503}}', "null"])
+def test_invalid_gis_response_falls_back_without_poisoning_cache(invalid_response):
+    cache = {}
+    api = cdot_geospatial_api.GeospatialApi(
+        BASE_URL="https://primary.example",
+        BACKUP_BASE_URL="https://backup.example",
+        getCachedRequest=cache.get,
+        setCachedRequest=cache.__setitem__,
+    )
+    api._make_web_request = MagicMock(
+        side_effect=[invalid_response, '{"routes": []}', '{"routes": [{"routeID": "159A"}]}']
+    )
+    primary = "https://primary.example/Routes?f=pjson"
+    backup = "https://backup.example/Routes?f=pjson"
+
+    assert api._make_cached_web_request(primary) == {"routes": []}
+    assert cache == {backup: '{"routes": []}'}
+    assert api._make_cached_web_request(primary) == {"routes": [{"routeID": "159A"}]}
+    assert api._make_web_request.call_args_list == [
+        call(primary, timeout=15),
+        call(backup, timeout=15),
+        call(primary, timeout=15),
+    ]
+
+
+def test_invalid_cached_response_is_replaced_when_primary_recovers():
+    primary = "https://primary.example/Routes?f=pjson"
+    cache = {primary: "<html>"}
+    api = cdot_geospatial_api.GeospatialApi(
+        BASE_URL="https://primary.example",
+        getCachedRequest=cache.get,
+        setCachedRequest=cache.__setitem__,
+    )
+    api._make_web_request = MagicMock(return_value='{"routes": []}')
+
+    assert api._make_cached_web_request(primary) == {"routes": []}
+    assert cache[primary] == '{"routes": []}'
+    api._make_web_request.assert_called_once_with(primary, timeout=15)
+
+
+def test_gis_no_nearby_route_remains_an_empty_match():
+    api = cdot_geospatial_api.GeospatialApi(
+        BASE_URL="https://primary.example",
+        BACKUP_BASE_URL="https://backup.example",
+    )
+    api._make_web_request = MagicMock(return_value='{"error":"0 features found."}')
+
+    assert api.get_route_and_measure((37.15, -84.11)) == {}
+    assert api._make_web_request.call_count == 1
