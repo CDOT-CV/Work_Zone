@@ -1,4 +1,5 @@
 import argparse
+from copy import deepcopy
 import json
 
 from wzdx.models.enums import Direction
@@ -25,7 +26,7 @@ def main():
     geotab_avl = [json.loads(open(geotabFile, "r").read())]
     outputPath = output_dir + "/wzdx_attenuator_combined.geojson"
     if updateDates == "true":
-        geotab_avl[0]["avl_location"]["source"]["collection_timestamp"] = datetime.now()
+        geotab_avl[0]["avl_location"]["source"]["collection_timestamp"] = date_tools.get_iso_string_from_datetime(datetime.now())
         wzdx[0]["features"][0]["properties"]["start_date"] = (
             date_tools.get_iso_string_from_datetime(datetime.now() - timedelta(days=2))
         )
@@ -109,28 +110,14 @@ def validate_dates(geotab: dict, wzdx: dict) -> bool:
     Returns:
         bool: Whether the Geotab date falls within the WZDx date range
     """
-    if type(geotab["avl_location"]["source"]["collection_timestamp"]) is datetime:
-        geotab_date = date_tools.date_to_unix(
-            geotab["avl_location"]["source"]["collection_timestamp"]
-        )
-    elif type(geotab["avl_location"]["source"]["collection_timestamp"]) is str:
-        geotab_date = date_tools.get_unix_from_iso_string(
-            geotab["avl_location"]["source"]["collection_timestamp"]
-        )
+    timestamp = geotab["avl_location"]["source"].get("collection_timestamp")
+    if isinstance(timestamp, datetime):
+        geotab_date = date_tools.date_to_unix(timestamp)
+    elif isinstance(timestamp, str):
+        geotab_date = date_tools.get_unix_from_iso_string(timestamp)
     else:
-        logging.error(
-            f"Invalid Geotab date format: avl_location.source.collection_timestamp is type {type(geotab['avl_location']['source']['collection_timestamp'])}"
-        )
         return False
-    logging.debug(f"Geotab: {json.dumps(geotab)}")
-    if not geotab_date:
-        geotab_date = (
-            geotab["avl_location"]["source"]["collection_timestamp"] * 1000
-            if geotab["avl_location"]["source"]["collection_timestamp"]
-            else None
-        )
-    if not geotab_date:
-        logging.debug("No geotab date found")
+    if geotab_date is None:
         return False
 
     wzdx_start_date = date_tools.get_unix_from_iso_string(
@@ -142,7 +129,11 @@ def validate_dates(geotab: dict, wzdx: dict) -> bool:
 
     logging.debug(f"Dates: {wzdx_start_date}, {geotab_date}, {wzdx_end_date}")
 
-    return wzdx_start_date <= geotab_date <= wzdx_end_date
+    return (
+        wzdx_start_date is not None
+        and wzdx_end_date is not None
+        and wzdx_start_date <= geotab_date <= wzdx_end_date
+    )
 
 
 def get_combined_events(
@@ -197,11 +188,12 @@ def identify_overlapping_features(
         return matching_routes
 
     for geotab_msg in geotab_msgs:
-        geometry = geotab_msg["avl_location"]["position"]
-
-        route_details = cdot_geospatial_api.GeospatialApi().get_route_and_measure(
-            (geometry["latitude"], geometry["longitude"])
-        )
+        route_details = geotab_msg.get("route_details_start")
+        if not route_details and generate_missing_route_details:
+            geometry = geotab_msg["avl_location"]["position"]
+            route_details = cdot_geospatial_api.GeospatialApi().get_route_and_measure(
+                (geometry["latitude"], geometry["longitude"]), heading=geometry["bearing"]
+            )
         if not route_details:
             logging.debug(
                 f"No route details for Geotab object: {geotab_msg['rtdh_message_id']}"
@@ -280,16 +272,13 @@ def identify_overlapping_features(
                 )
                 continue
             for geotab in matching_geotab_routes:
-                logging.debug(
-                    f"VALIDATING MATCH: {combination.does_route_overlap(geotab, wzdx)}, {validate_directionality(geotab, wzdx)}, {validate_dates(geotab, wzdx)}"
-                )
                 if (
                     combination.does_route_overlap(geotab, wzdx)
                     and validate_directionality(geotab, wzdx)
                     and validate_dates(geotab, wzdx)
                 ):
                     matching_routes.append((geotab, wzdx))
-                    return matching_routes
+                    break
 
     return matching_routes
 
@@ -353,6 +342,12 @@ def combine_geotab_with_wzdx(geotab_avl: dict, wzdx_wzdx: dict) -> dict:
     combined_feature["properties"]["geotab_id"] = geotab_avl["avl_location"]["vehicle"][
         "id"
     ]
+    timestamp = geotab_avl["avl_location"]["source"].get("collection_timestamp")
+    if isinstance(timestamp, datetime):
+        geotab_avl = deepcopy(geotab_avl)
+        geotab_avl["avl_location"]["source"]["collection_timestamp"] = (
+            date_tools.get_iso_string_from_datetime(timestamp)
+        )
     combined_feature["properties"]["geotab_message"] = geotab_avl
 
     # update update_dates
@@ -388,7 +383,7 @@ def get_geometry_for_distance_ahead(
         mMin=mMin,
         mMax=mMax,
     )
-    if not route_details:
+    if not route_ahead:
         return [], mMin, mMax
     return (
         route_ahead["coordinates"],
